@@ -1,4 +1,4 @@
-FROM nvidia/cuda:12.4.1-devel-ubuntu22.04
+FROM nvidia/cuda:12.8.1-devel-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
@@ -20,12 +20,12 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1
 # Bootstrap pip for 3.12
 RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.12
 
-# Install PyTorch with CUDA 12.4
+# Install PyTorch with CUDA 12.8
 RUN pip install --no-cache-dir \
-    torch==2.6.0+cu124 \
-    torchaudio==2.6.0+cu124 \
-    torchvision==0.21.0+cu124 \
-    --index-url https://download.pytorch.org/whl/cu124
+    torch==2.11.0+cu128 \
+    torchaudio==2.11.0+cu128 \
+    torchvision==0.26.0+cu128 \
+    --index-url https://download.pytorch.org/whl/cu128
 
 # Install remaining dependencies
 RUN pip install --no-cache-dir \
@@ -67,6 +67,24 @@ RUN code-server --install-extension ms-python.python && \
     code-server --install-extension ms-toolsai.jupyter && \
     code-server --install-extension mhutchie.git-graph
 
+# CLIs for the agents: GitHub CLI (apt repo) and OpenAI Codex CLI (npm, global
+# so it is on PATH for coder), plus bubblewrap for Codex's Linux sandbox. Both
+# CLIs log in as coder; their state lives in ~/.codex and ~/.config/gh, which
+# docker-compose.yml bind-mounts from the host.
+RUN mkdir -p -m 755 /etc/apt/keyrings && \
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
+    chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
+    echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list && \
+    apt-get update && apt-get install -y --no-install-recommends gh bubblewrap && \
+    rm -rf /var/lib/apt/lists/*
+
+# Separate layer so a new Codex only rebuilds from here down:
+#   docker compose build --build-arg CODEX_VERSION=<x.y.z>
+ARG CODEX_VERSION=latest
+RUN npm install -g @openai/codex@${CODEX_VERSION}
+
 # code-server config template (entrypoint copies to config dir on first run)
 COPY code-server-config.yaml /etc/code-server-config.yaml
 
@@ -80,6 +98,6 @@ RUN chmod +x /entrypoint.sh
 
 WORKDIR /workspace
 
-EXPOSE 8080
+EXPOSE 8083
 
 ENTRYPOINT ["/entrypoint.sh"]
