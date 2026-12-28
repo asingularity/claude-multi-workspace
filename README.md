@@ -145,7 +145,7 @@ The container comes back on its own (`restart: unless-stopped`). The SSH agent i
 
 Git config and SSH keys are mounted read-only from the host. Push, pull, and clone work out of the box — no additional setup needed inside the container.
 
-Passphrase-protected keys are served by a dedicated `ssh-agent` that `start_docker.sh` runs on the host. Its socket lives in `~/.eeviac/` and that directory is mounted into the container, so the agent can be restarted (after a reboot, say) without restarting the container.
+Passphrase-protected keys are served by a dedicated `ssh-agent` that `start_docker.sh` runs on the host. Its socket lives in `~/.claude-workspace/` and that directory is mounted into the container, so the agent can be restarted (after a reboot, say) without restarting the container.
 
 ## HTTPS certificate renewal
 

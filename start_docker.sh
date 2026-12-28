@@ -33,12 +33,12 @@ sudo tailscale up
 ./renew_cert.sh || echo "WARNING: cert renewal failed - continuing with the existing cert"
 
 # SSH agent for the container. A dedicated agent listens on a socket inside
-# ~/.eeviac, and docker-compose.yml mounts that *directory* (not the socket):
+# ~/.claude-workspace, and docker-compose.yml mounts that *directory* (not the socket):
 # the directory exists at boot, so Docker's restart policy can bring the
 # container back after a reboot even though no agent is running yet. Re-running
 # this script after login (re)creates the socket in place and the container
 # picks it up without a restart. Passphrases are asked for once per boot.
-AGENT_DIR="$HOME/.eeviac"                 # must match the volume in docker-compose.yml
+AGENT_DIR="$HOME/.claude-workspace"        # must match the volume in docker-compose.yml
 AGENT_SOCK="$AGENT_DIR/ssh-agent.sock"
 mkdir -p "$AGENT_DIR"
 if [ ! -w "$AGENT_DIR" ]; then

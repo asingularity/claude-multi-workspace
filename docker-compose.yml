@@ -32,7 +32,7 @@ services:
       # the socket: the directory exists at boot, so the restart policy can bring
       # the container back after a reboot before any agent is running.
       # start_docker.sh (re)creates the agent socket inside it after login.
-      - ~/.eeviac:/run/ssh-agent:ro
+      - ~/.claude-workspace:/run/ssh-agent:ro
       # Codex and GitHub CLI state for the coder user, shared with the host's
       # own ~/.codex and ~/.config/gh: log in once, from either side.
       - ~/.codex:/home/coder/.codex

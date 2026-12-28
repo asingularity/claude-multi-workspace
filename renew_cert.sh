@@ -41,8 +41,8 @@ echo "renew_cert: $DOMAIN $(openssl x509 -in "$CERT_DIR/$DOMAIN.crt" -noout -end
 if [ "${1:-}" = "--install-cron" ]; then
     CRON_FILE=/etc/cron.d/tailscale-cert-renew
     sudo tee "$CRON_FILE" >/dev/null <<CRON
-# Installed by EEVIAC/renew_cert.sh --install-cron: renew the Tailscale HTTPS cert weekly.
-# The EEVIAC container restarts code-server by itself when these files change.
+# Installed by renew_cert.sh --install-cron: renew the Tailscale HTTPS cert weekly.
+# The workspace container restarts code-server by itself when these files change.
 17 4 * * 1 root tailscale cert --min-validity $MIN_VALIDITY --cert-file $CERT_DIR/$DOMAIN.crt --key-file $CERT_DIR/$DOMAIN.key $DOMAIN
 CRON
     sudo chmod 644 "$CRON_FILE"

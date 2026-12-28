@@ -10,7 +10,7 @@ user-facing setup guide. There is no test suite and no CI.
 | File | Role |
 |---|---|
 | `Dockerfile` | nvidia/cuda base, Python 3.12 (deadsnakes), PyTorch, Node 20, Claude Code (native installer, symlinked to `/usr/local/bin/claude`), code-server + extensions, GitHub CLI (`gh`, apt repo), Codex CLI (`npm -g @openai/codex`, unpinned), `coder` user (UID = `HOST_UID` build arg) |
-| `docker-compose.yml` | service `dev` → container `claude-workspace-c`, image `eeviac-dev`; bind mounts (incl. `~/.eeviac` for the SSH agent socket), all GPUs, `network_mode: host`, `restart: unless-stopped` |
+| `docker-compose.yml` | service `dev` → container `claude-workspace-c`, image `<checkout folder>-dev`; bind mounts (incl. `~/.claude-workspace` for the SSH agent socket), all GPUs, `network_mode: host`, `restart: unless-stopped` |
 | `entrypoint.sh` | runs as root: copies SSH keys for `coder`, symlinks git/Claude config, writes code-server config, detects the TLS cert, supervises code-server, starts a `main` tmux session |
 | `code-server-config.yaml` | template copied into the container on every start; `bind-addr` sets the port (currently 8083) |
 | `tmux-shell.sh` | VS Code's default terminal: `gosu coder tmux new-session -A -s <cwd basename>` |
@@ -33,12 +33,12 @@ without `SYS_ADMIN`). Leave them alone unless asked.
 - code-server runs as root; terminals drop to `coder` via tmux-shell so
   `claude --dangerously-skip-permissions` works (it refuses to run as root).
 - SSH agent: `start_docker.sh` runs a dedicated `ssh-agent -a
-  ~/.eeviac/ssh-agent.sock` on the host; compose mounts the directory at
+  ~/.claude-workspace/ssh-agent.sock` on the host; compose mounts the directory at
   `/run/ssh-agent` and sets `SSH_AUTH_SOCK` to the socket inside it.
 - `gh` and `codex` state: host `~/.codex` and `~/.config/gh` are bind-mounted
   into `/home/coder`, so logins are shared with the host and survive rebuilds.
   Docker creates missing bind sources root-owned, which breaks logins;
-  `start_docker.sh` pre-creates `~/.eeviac`, `~/.codex`, `~/.config/gh`.
+  `start_docker.sh` pre-creates `~/.claude-workspace`, `~/.codex`, `~/.config/gh`.
 - TLS: the entrypoint uses the first `*.crt` in `/etc/tailscale/certs` that has
   a matching `.key`; otherwise plain HTTP.
 - Host networking, so there is no port mapping; `EXPOSE` is informational.
@@ -79,7 +79,7 @@ docker exec claude-workspace-c ps -eo pid,user,etime,cmd   # code-server, tmux s
    back to bind-mounting the agent socket itself: the keyring socket under
    `/run/user/<uid>/` does not exist at boot, Docker created a directory
    there, runc refused to mount a directory onto a socket file, and the
-   container never came back after reboots. If `~/.eeviac` is ever created
+   container never came back after reboots. If `~/.claude-workspace` is ever created
    by Docker (root-owned) because compose ran before `start_docker.sh`, the
    script stops with a `chown` hint.
 3. **The HTTPS cert is a 90-day Let's Encrypt cert.** Only `renew_cert.sh`
