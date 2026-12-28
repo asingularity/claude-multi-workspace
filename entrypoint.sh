@@ -29,6 +29,11 @@ chmod 711 /root
 # Link host gitconfig for the coder user
 ln -sf /root/.gitconfig "$CODER_HOME/.gitconfig" 2>/dev/null || true
 
+# Docker creates mount-point parents (e.g. /home/coder/.config) as root; hand
+# them to coder so other tools can write their config there too.
+mkdir -p "$CODER_HOME/.config"
+chown coder:coder "$CODER_HOME/.config"
+
 # Link Claude config for the coder user
 ln -sfn /root/.claude "$CODER_HOME/.claude" 2>/dev/null || true
 ln -sf /root/.claude.json "$CODER_HOME/.claude.json" 2>/dev/null || true

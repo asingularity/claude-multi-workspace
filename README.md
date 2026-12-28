@@ -118,6 +118,19 @@ Your host's `~/.claude` and `~/.claude.json` are bind-mounted into the container
 
 **Note:** Don't run Claude on the same project from host and container simultaneously — this can cause file contention.
 
+## Codex and GitHub CLI
+
+`codex` (OpenAI Codex CLI) and `gh` (GitHub CLI) are installed in the image and usable by the `coder` user, so a Claude session running inside the container can call them. Their state is bind-mounted from the host (`~/.codex` and `~/.config/gh`), so a login done on either side is shared and survives container rebuilds.
+
+Log in once, from a code-server terminal or `./connect_to_docker.sh`:
+
+```bash
+gh auth login -h github.com -p ssh --skip-ssh-key -w -s repo   # prints a one-time code; open the URL on any device
+codex login                                                     # OAuth flow via http://localhost:1455
+```
+
+`codex login` needs a browser on the host itself: the container shares the host's network, so `localhost:1455` reaches it. From another machine, forward the port first (`ssh -L 1455:localhost:1455 <host>`) and open the printed URL there. Alternatives: `codex login --with-api-key` reads an OpenAI API key from stdin, or simply log in on the host, since the directory is shared.
+
 ## Session persistence
 
 code-server runs server-side, so **closing your browser doesn't stop running processes**. When you reconnect, your terminals and any running Claude Code session are still there.

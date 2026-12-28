@@ -67,6 +67,24 @@ RUN code-server --install-extension ms-python.python && \
     code-server --install-extension ms-toolsai.jupyter && \
     code-server --install-extension mhutchie.git-graph
 
+# CLIs for the agents: GitHub CLI (apt repo) and OpenAI Codex CLI (npm, global
+# so it is on PATH for coder), plus bubblewrap for Codex's Linux sandbox. Both
+# CLIs log in as coder; their state lives in ~/.codex and ~/.config/gh, which
+# docker-compose.yml bind-mounts from the host.
+RUN mkdir -p -m 755 /etc/apt/keyrings && \
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
+    chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
+    echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list && \
+    apt-get update && apt-get install -y --no-install-recommends gh bubblewrap && \
+    rm -rf /var/lib/apt/lists/*
+
+# Separate layer so a new Codex only rebuilds from here down:
+#   docker compose build --build-arg CODEX_VERSION=<x.y.z>
+ARG CODEX_VERSION=latest
+RUN npm install -g @openai/codex@${CODEX_VERSION}
+
 # code-server config template (entrypoint copies to config dir on first run)
 COPY code-server-config.yaml /etc/code-server-config.yaml
 

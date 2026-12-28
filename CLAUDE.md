@@ -9,7 +9,7 @@ user-facing setup guide. There is no test suite and no CI.
 
 | File | Role |
 |---|---|
-| `Dockerfile` | nvidia/cuda base, Python 3.12 (deadsnakes), PyTorch, Node 20, Claude Code (native installer, symlinked to `/usr/local/bin/claude`), code-server + extensions, `coder` user (UID = `HOST_UID` build arg) |
+| `Dockerfile` | nvidia/cuda base, Python 3.12 (deadsnakes), PyTorch, Node 20, Claude Code (native installer, symlinked to `/usr/local/bin/claude`), code-server + extensions, GitHub CLI (`gh`, apt repo), Codex CLI (`npm -g @openai/codex`, unpinned), `coder` user (UID = `HOST_UID` build arg) |
 | `docker-compose.yml` | service `dev` → container `claude-workspace-c`, image `eeviac-dev`; bind mounts (incl. `~/.eeviac` for the SSH agent socket), all GPUs, `network_mode: host`, `restart: unless-stopped` |
 | `entrypoint.sh` | runs as root: copies SSH keys for `coder`, symlinks git/Claude config, writes code-server config, detects the TLS cert, supervises code-server, starts a `main` tmux session |
 | `code-server-config.yaml` | template copied into the container on every start; `bind-addr` sets the port (currently 8083) |
@@ -35,6 +35,10 @@ without `SYS_ADMIN`). Leave them alone unless asked.
 - SSH agent: `start_docker.sh` runs a dedicated `ssh-agent -a
   ~/.eeviac/ssh-agent.sock` on the host; compose mounts the directory at
   `/run/ssh-agent` and sets `SSH_AUTH_SOCK` to the socket inside it.
+- `gh` and `codex` state: host `~/.codex` and `~/.config/gh` are bind-mounted
+  into `/home/coder`, so logins are shared with the host and survive rebuilds.
+  Docker creates missing bind sources root-owned, which breaks logins;
+  `start_docker.sh` pre-creates `~/.eeviac`, `~/.codex`, `~/.config/gh`.
 - TLS: the entrypoint uses the first `*.crt` in `/etc/tailscale/certs` that has
   a matching `.key`; otherwise plain HTTP.
 - Host networking, so there is no port mapping; `EXPOSE` is informational.

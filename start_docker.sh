@@ -53,6 +53,10 @@ fi
 export SSH_AUTH_SOCK="$AGENT_SOCK"
 ssh-add -l &>/dev/null || ssh-add
 
+# Host directories that compose bind-mounts into coder's home must exist and be
+# owned by you first, or Docker creates them root-owned and logins fail.
+mkdir -p "$HOME/.codex" "$HOME/.config/gh"
+
 # Match container coder UID to host user so bind-mounted files are accessible
 export HOST_UID="$(id -u)"
 
