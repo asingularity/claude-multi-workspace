@@ -1,12 +1,12 @@
 #!/bin/bash
+# Container entrypoint. Runs as root: prepares the coder user's home, then
+# supervises the two long-running services:
+#   - the herdr server (as coder): owns every pane, shell and agent
+#   - sshd on the host's loopback: lets herdr's thin client attach
 set -e
 
 CODER_HOME="/home/coder"
-
-# Pass through ANTHROPIC_API_KEY if set
-if [ -n "$ANTHROPIC_API_KEY" ]; then
-    export ANTHROPIC_API_KEY
-fi
+SSH_PORT="${SSH_PORT:-2222}"
 
 # Trust all mounted directories (host user owns them, container runs as root)
 git config --system --add safe.directory '*'
@@ -29,10 +29,10 @@ chmod 711 /root
 # Link host gitconfig for the coder user
 ln -sf /root/.gitconfig "$CODER_HOME/.gitconfig" 2>/dev/null || true
 
-# Docker creates mount-point parents (e.g. /home/coder/.config) as root; hand
-# them to coder so other tools can write their config there too.
-mkdir -p "$CODER_HOME/.config"
-chown coder:coder "$CODER_HOME/.config"
+# Docker creates missing mount points (and their parents) as root; make sure
+# coder owns ~/.config and the herdr state volume mounted inside it.
+mkdir -p "$CODER_HOME/.config/herdr"
+chown coder:coder "$CODER_HOME/.config" "$CODER_HOME/.config/herdr"
 
 # Link Claude config for the coder user
 ln -sfn /root/.claude "$CODER_HOME/.claude" 2>/dev/null || true
@@ -40,120 +40,109 @@ ln -sf /root/.claude.json "$CODER_HOME/.claude.json" 2>/dev/null || true
 
 # Symlink so `cd /workspace` still works as a convenience alias. The Dockerfile's
 # WORKDIR created /workspace as a real (empty) directory and it is this shell's
-# cwd; leave it before removing it, or every child process (code-server!)
-# inherits a deleted cwd and Node dies with "process.cwd failed ... uv_cwd".
+# cwd; leave it before removing it, or every child process inherits a deleted
+# cwd (Node dies with "process.cwd failed ... uv_cwd").
 cd /
 [ -d /workspace ] && [ ! -L /workspace ] && rmdir /workspace 2>/dev/null || true
 ln -sfn "${PROJECTS_DIR}" /workspace 2>/dev/null || true
 
-# Set code-server default terminal to tmux-shell (auto-attaches to project sessions)
-SETTINGS_DIR="/root/.local/share/code-server/User"
-SETTINGS_FILE="$SETTINGS_DIR/settings.json"
-mkdir -p "$SETTINGS_DIR"
-if [ ! -f "$SETTINGS_FILE" ]; then
-    echo '{}' > "$SETTINGS_FILE"
+# --- herdr ---------------------------------------------------------------------
+# First start only: a minimal config in the state volume. After that the file
+# is yours (edit it from a pane, then `herdr server reload-config`).
+HERDR_CONFIG="$CODER_HOME/.config/herdr/config.toml"
+if [ ! -e "$HERDR_CONFIG" ]; then
+    cat > "$HERDR_CONFIG" <<'EOF'
+# Written once by the container entrypoint; edit freely.
+# Full list of settings: herdr --default-config
+onboarding = false
+
+[terminal]
+default_shell = "zsh"
+
+[update]
+# The image pins herdr's version (HERDR_VERSION in the Dockerfile), so don't
+# ask herdr.dev about newer ones. Agent-detection updates stay on.
+version_check = false
+EOF
+    chown coder:coder "$HERDR_CONFIG"
 fi
-# Merge tmux-shell as default terminal profile (preserves existing settings)
-python3 -c "
-import json, sys
-f = '$SETTINGS_FILE'
-with open(f) as fh: s = json.load(fh)
-s['terminal.integrated.defaultProfile.linux'] = 'tmux'
-s.setdefault('terminal.integrated.profiles.linux', {})['tmux'] = {'path': '/usr/local/bin/tmux-shell'}
-with open(f, 'w') as fh: json.dump(s, fh, indent=2)
-"
 
-# Always write code-server config from template (ensures it stays in sync)
-CONFIG="/root/.config/code-server/config.yaml"
-mkdir -p /root/.config/code-server
-cp /etc/code-server-config.yaml "$CONFIG"
-PORT=$(sed -nE 's/^bind-addr:.*:([0-9]+)[[:space:]]*$/\1/p' "$CONFIG")
+as_coder() {
+    gosu coder env HOME="$CODER_HOME" USER=coder LOGNAME=coder SHELL=/usr/bin/zsh "$@"
+}
 
-# Print the cert's expiry; warn loudly if it has already expired.
-report_cert_expiry() {
-    local end
-    end=$(openssl x509 -in "$CERT_FILE" -noout -enddate 2>/dev/null | cut -d= -f2)
-    [ -n "$end" ] || return 0
-    if openssl x509 -in "$CERT_FILE" -noout -checkend 0 >/dev/null 2>&1; then
-        echo "TLS cert valid until: $end"
-    else
-        echo "WARNING: TLS cert EXPIRED on $end - browsers will warn or refuse to connect."
-        echo "         On the host run ./renew_cert.sh; code-server restarts by itself."
+# Hooks that tell herdr which conversation runs in which pane, so it can resume
+# them after a restart. They are written into ~/.claude and ~/.codex, which are
+# shared with the host, so the hook command must use a path that exists on both
+# sides: the host's own paths, recreated here as symlinks. On the host the hook
+# then runs and exits silently (it only acts inside a herdr pane).
+# Skip all of this with HERDR_INTEGRATIONS=0.
+if [ "${HERDR_INTEGRATIONS:-1}" != "0" ]; then
+    integ_env=()
+    if [ -n "$HOST_HOME" ] && [ "$HOST_HOME" != "$CODER_HOME" ] && [ "$HOST_HOME" != /root ]; then
+        mkdir -p "$HOST_HOME"
+        [ -e "$HOST_HOME/.claude" ] || ln -s /root/.claude "$HOST_HOME/.claude"
+        [ -e "$HOST_HOME/.codex" ]  || ln -s "$CODER_HOME/.codex" "$HOST_HOME/.codex"
+        integ_env=(CLAUDE_CONFIG_DIR="$HOST_HOME/.claude" CODEX_HOME="$HOST_HOME/.codex")
     fi
-}
-
-# Auto-detect Tailscale TLS certs if mounted (first *.crt with a matching .key)
-CERT_DIR="/etc/tailscale/certs"
-CERT_FILE=$(ls "$CERT_DIR"/*.crt 2>/dev/null | head -1)
-KEY_FILE=""
-if [ -n "$CERT_FILE" ] && [ -f "${CERT_FILE%.crt}.key" ]; then
-    KEY_FILE="${CERT_FILE%.crt}.key"
-    sed -i "s|^cert:.*|cert: $CERT_FILE|" "$CONFIG"
-    sed -i "s|^cert-key:.*|cert-key: $KEY_FILE|" "$CONFIG"
-    echo "TLS enabled: $(basename "$CERT_FILE")"
-    report_cert_expiry
-    SCHEME=https
-else
-    CERT_FILE=""
-    echo "No Tailscale cert+key pair found in $CERT_DIR - running HTTP"
-    SCHEME=http
+    for agent in claude codex; do
+        as_coder env "${integ_env[@]}" herdr integration install "$agent" >/dev/null 2>&1 \
+            && echo "herdr integration installed: $agent" \
+            || echo "herdr integration NOT installed: $agent (resume by hand with --continue / resume)"
+    done
 fi
 
-# --- code-server supervisor ---------------------------------------------------
-# code-server reads the TLS cert only at startup, and the host renews the cert
-# in place (renew_cert.sh, weekly cron). Watch the cert+key and restart
-# code-server when they change. Only code-server restarts: the tmux server (and
-# any Claude session inside it) is not a child of code-server, so terminals
-# simply reattach to their sessions after the browser reloads.
-cert_fingerprint() {
-    [ -n "$CERT_FILE" ] || return 0
-    cat "$CERT_FILE" "$KEY_FILE" 2>/dev/null | md5sum | cut -c1-32
-}
-
-supervise_code_server() {
+supervise_herdr() {
     set +e
-    local pid seen now pending
+    cd "${PROJECTS_DIR:-$CODER_HOME}" 2>/dev/null || cd "$CODER_HOME"
     while true; do
-        code-server "${PROJECTS_DIR}" &
-        pid=$!
-        seen=$(cert_fingerprint); pending=""
-        while sleep 30; kill -0 "$pid" 2>/dev/null; do
-            now=$(cert_fingerprint)
-            if [ -n "$now" ] && [ "$now" != "$seen" ]; then
-                # Renewal writes .crt and .key separately: wait until the new
-                # contents are stable for two ticks before restarting.
-                if [ "$now" = "$pending" ]; then
-                    echo "TLS cert changed on disk - restarting code-server (tmux sessions are unaffected)"
-                    kill "$pid"
-                    break
-                fi
-                pending=$now
-            else
-                pending=""
-            fi
-        done
-        wait "$pid" 2>/dev/null
-        echo "code-server stopped (exit $?) - restarting in 2s"
+        # setsid: herdr's thin client only attaches to a server that leads its
+        # own session (one that cannot be taken down by a closing terminal).
+        setsid -w gosu coder env HOME="$CODER_HOME" USER=coder LOGNAME=coder SHELL=/usr/bin/zsh herdr server
+        echo "herdr server stopped (exit $?) - restarting in 2s"
         sleep 2
     done
 }
 
-# On `docker stop`, forward SIGTERM to everything so code-server and tmux shut
-# down cleanly instead of waiting for Docker's SIGKILL.
+# --- sshd ----------------------------------------------------------------------
+# SSH sessions do not inherit the container's environment. pam_env reads
+# /etc/environment for them, so a plain `ssh` shell gets the same PATH, CUDA
+# variables and Claude token as a herdr pane. Root-only: it holds the token.
+env | grep -E '^(PATH|LD_LIBRARY_PATH|LANG|PROJECTS_DIR|PYTHONUNBUFFERED|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|NVIDIA_[A-Z_]+|CUDA_[A-Z_]+|NV_[A-Z_]+)=.' \
+    > /etc/environment || true
+chmod 600 /etc/environment
+
+mkdir -p /run/sshd /etc/ssh/hostkeys
+if [ ! -f /etc/ssh/hostkeys/ssh_host_ed25519_key ]; then
+    ssh-keygen -q -t ed25519 -N '' -C workspace-container -f /etc/ssh/hostkeys/ssh_host_ed25519_key
+fi
+if [ ! -s /etc/ssh-host/authorized_keys ]; then
+    echo "NOTE: ~/.ssh/authorized_keys on the host is empty - herdr's thin client cannot log in"
+    echo "      until your laptop's public key is in it (see README, 'Connect from your laptop')."
+fi
+
+supervise_sshd() {
+    set +e
+    while true; do
+        /usr/sbin/sshd -D -e -f /etc/ssh/sshd_workspace.conf -p "$SSH_PORT"
+        echo "sshd stopped (exit $?) - restarting in 5s"
+        sleep 5
+    done
+}
+
+# On `docker stop`, forward SIGTERM to everything so the herdr server (and the
+# panes it owns) shut down cleanly instead of waiting for Docker's SIGKILL.
 trap 'echo "Shutting down..."; kill -TERM -- -1 2>/dev/null; wait; exit 0' TERM INT
 
-echo "Starting code-server on :${PORT} ..."
-supervise_code_server &
-
-# Start a tmux session as fallback (for SSH access if you ever need it)
-tmux new-session -d -s main -c ${PROJECTS_DIR} 2>/dev/null || true
+supervise_herdr &
+supervise_sshd &
 
 echo "========================================"
-echo "  code-server: ${SCHEME}://<tailscale-hostname>:${PORT}"
-echo "  Open in browser to use VS Code"
-echo "  Claude Code available in the terminal"
-echo "  Run claude as: gosu coder claude"
+echo "  herdr server running as coder"
+echo "  sshd for the thin client: 127.0.0.1:${SSH_PORT} (keys only)"
+echo "  On the host:   ./connect_to_docker.sh"
+echo "  From a laptop: herdr --remote <ssh-alias>   (see README)"
 echo "========================================"
 
-# Keep container alive (the supervisor never exits on its own)
+# Keep the container alive (the supervisors never exit on their own)
 wait

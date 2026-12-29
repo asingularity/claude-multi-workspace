@@ -5,12 +5,12 @@
 #
 # Secrets/config come from the environment or from a .env file next to this
 # script (docker compose reads .env automatically; it is gitignored):
-#   CODE_SERVER_PASSWORD="..."      # browser login password (default: changeme)
 #   CLAUDE_CODE_OAUTH_TOKEN="..."   # recommended: long-lived token from `claude setup-token`
 #   ANTHROPIC_API_KEY="sk-ant-..."  # optional alternative: API billing, bypasses subscription
 #   PROJECTS_DIR=/path/to/projects  # default: $HOME/projects
-# Changing any of these recreates the container (tmux sessions are lost), so
-# keep them identical between runs.
+#   WORKSPACE_SSH_PORT=2222         # loopback port of the container's sshd
+# Changing any of these recreates the container (every pane and agent in it
+# stops), so keep them identical between runs.
 cd "$(dirname "$0")"
 
 # Projects folder - mounted into the container at the same absolute path
@@ -21,16 +21,8 @@ if grep -qsE '^[A-Za-z_]+=.*CHANGE-ME' .env; then   # assignment lines only, not
     echo "ERROR: .env still contains CHANGE-ME placeholders - fill them in first (see .env.example)" >&2
     exit 1
 fi
-if [ -z "$CODE_SERVER_PASSWORD" ] && ! grep -qs '^CODE_SERVER_PASSWORD=' .env; then
-    echo "WARNING: CODE_SERVER_PASSWORD is not set - the code-server password will be 'changeme'"
-fi
 
 sudo tailscale up
-
-# Renew the Tailscale HTTPS cert when it is close to expiry (90-day Let's
-# Encrypt certs; nothing else renews them). Non-fatal: the container still
-# starts with the existing cert if this fails (offline, other Tailscale profile).
-./renew_cert.sh || echo "WARNING: cert renewal failed - continuing with the existing cert"
 
 # SSH agent for the container. A dedicated agent listens on a socket inside
 # ~/.claude-workspace, and docker-compose.yml mounts that *directory* (not the socket):
@@ -68,3 +60,8 @@ if [ "$1" = "--fresh" ]; then
 fi
 
 docker compose up -d $BUILD_FLAGS
+
+echo
+echo "Workspace is up. Attach with:"
+echo "  here / plain SSH:  $(pwd)/connect_to_docker.sh"
+echo "  from a laptop:     herdr --remote <ssh-alias>    (one-time setup: README, 'Connect from your laptop')"

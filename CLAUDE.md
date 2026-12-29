@@ -1,27 +1,28 @@
 # EEVIAC (Claude-Multi-Workspace) — notes for agents
 
-Single-container dev workspace: code-server (VS Code in the browser) + tmux +
-Claude Code + CUDA/PyTorch, reached over Tailscale HTTPS. One host, one
-container, host networking. Read this file first; `README.md` is the
+Single-container dev workspace: herdr (terminal workspace manager for coding
+agents) + Claude Code + Codex + CUDA/PyTorch, reached over SSH (Tailscale). One
+host, one container, host networking. Read this file first; `README.md` is the
 user-facing setup guide. There is no test suite and no CI.
 
 ## Layout
 
 | File | Role |
 |---|---|
-| `Dockerfile` | nvidia/cuda base, Python 3.12 (deadsnakes), PyTorch, Node 20, Claude Code (native installer, symlinked to `/usr/local/bin/claude`), code-server + extensions, GitHub CLI (`gh`, apt repo), Codex CLI (`npm -g @openai/codex`, unpinned), `coder` user (UID = `HOST_UID` build arg) |
-| `docker-compose.yml` | service `dev` → container `claude-workspace-c`, image `<checkout folder>-dev`; bind mounts (incl. `~/.claude-workspace` for the SSH agent socket), all GPUs, `network_mode: host`, `restart: unless-stopped` |
-| `entrypoint.sh` | runs as root: copies SSH keys for `coder`, symlinks git/Claude config, writes code-server config, detects the TLS cert, supervises code-server, starts a `main` tmux session |
-| `code-server-config.yaml` | template copied into the container on every start; `bind-addr` sets the port (currently 8083) |
-| `tmux-shell.sh` | VS Code's default terminal: `gosu coder tmux new-session -A -s <cwd basename>` |
+| `Dockerfile` | nvidia/cuda base, Python 3.12 (deadsnakes), PyTorch, Node 20 (for Codex), Claude Code (native installer, symlinked to `/usr/local/bin/claude`), `coder` user (UID = `HOST_UID` build arg), GitHub CLI + zsh + openssh-server, Codex CLI (`CODEX_VERSION`, default latest), herdr (`HERDR_VERSION`, pinned), `kitten` (`KITTY_VERSION`), Oh My Zsh + its herdr plugin (`HERDR_OMZ_REF`) |
+| `docker-compose.yml` | service `dev` → container `claude-workspace-c`, image `<checkout folder>-dev`; bind mounts (incl. `~/.claude-workspace` for the SSH agent socket), volumes `herdr-state` and `ssh-hostkeys`, all GPUs, `network_mode: host`, `init: true`, `restart: unless-stopped` |
+| `entrypoint.sh` | runs as root: copies SSH keys for `coder`, symlinks git/Claude config, writes herdr's first config, installs herdr's Claude/Codex hooks, writes `/etc/environment`, then supervises `herdr server` (as `coder`) and `sshd` |
+| `sshd_config` | the container's SSH server: `127.0.0.1` only, keys only, user `coder` only, `AuthorizedKeysFile /etc/ssh-host/authorized_keys` (the host's own file, read live) |
+| `zshrc` | `coder`'s `.zshrc` (Oh My Zsh, `herdr` plugin, `icat` alias); baked into the image |
+| `ws.sh` | `ws [project]`: open/focus the herdr workspace for a project folder |
 | `start_docker.sh` / `stop_docker.sh` | the only supported way to bring the stack up/down (they export the env compose needs) |
-| `renew_cert.sh` | renews the Tailscale HTTPS cert; `--install-cron` also installs a weekly root cron job |
-| `install_tailscale.sh` | one-time host setup (Tailscale, cert, cron) |
-| `connect_to_docker.sh` | `docker exec` shell as `coder` |
+| `connect_to_docker.sh` | `docker exec` into herdr as `coder` (`shell` argument: plain zsh) |
+| `install_tailscale.sh` | one-time host setup (Tailscale) |
 
-Untracked local files you may see: `Dockerfile_mine` (copy of the committed
-CUDA 11.8 Dockerfile) and `TODO.txt` (docker-in-docker notes; impossible here
-without `SYS_ADMIN`). Leave them alone unless asked.
+Untracked local files you may see: `Dockerfile_mine` (copy of an old CUDA 11.8
+Dockerfile), `TODO.txt` (docker-in-docker notes; impossible here without
+`SYS_ADMIN`) and `eeviac.apparmor` (unused AppArmor profile draft). Leave them
+alone unless asked.
 
 ## How it runs
 
@@ -30,26 +31,42 @@ without `SYS_ADMIN`). Leave them alone unless asked.
   `/workspace` inside the container is a symlink to it.
 - Host `~/.claude`, `~/.claude.json`, `~/.gitconfig`, `~/.ssh` are mounted in;
   `coder` reaches them via symlinks into `/root` (`chmod 711 /root`).
-- code-server runs as root; terminals drop to `coder` via tmux-shell so
+- **herdr** is the only UI. `herdr server` runs headless as `coder`, started by
+  the entrypoint so every pane inherits the container's environment (Claude
+  token, CUDA paths, `SSH_AUTH_SOCK`). Panes are zsh shells as `coder`, so
   `claude --dangerously-skip-permissions` works (it refuses to run as root).
-- SSH agent: `start_docker.sh` runs a dedicated `ssh-agent -a
+  State (config, saved layout, logs, the server's sockets) is in the
+  `herdr-state` volume at `/home/coder/.config/herdr`.
+- Clients attach in two ways: `connect_to_docker.sh` (`docker exec … herdr`),
+  or herdr's thin client from another machine (`herdr --remote <alias>`), which
+  logs in through the container's sshd and runs `herdr` there.
+- sshd listens on `127.0.0.1:${WORKSPACE_SSH_PORT:-2222}`. Host networking
+  makes that the *host's* loopback, so remote clients hop through the host
+  (`ProxyJump`). SSH sessions get their environment from `/etc/environment`
+  (pam_env; root-only file because it holds the Claude token).
+- herdr's Claude/Codex integrations (session-resume hooks) are installed at
+  every start into the shared `~/.claude` and `~/.codex`. The entrypoint
+  symlinks `$HOST_HOME/.claude` and `$HOST_HOME/.codex` inside the container
+  and installs with `CLAUDE_CONFIG_DIR`/`CODEX_HOME` pointing there, so the
+  hook path stored in `settings.json` is valid on the host too (where the hook
+  exits silently).
+- SSH agent for git: `start_docker.sh` runs a dedicated `ssh-agent -a
   ~/.claude-workspace/ssh-agent.sock` on the host; compose mounts the directory at
   `/run/ssh-agent` and sets `SSH_AUTH_SOCK` to the socket inside it.
 - `gh` and `codex` state: host `~/.codex` and `~/.config/gh` are bind-mounted
   into `/home/coder`, so logins are shared with the host and survive rebuilds.
   Docker creates missing bind sources root-owned, which breaks logins;
   `start_docker.sh` pre-creates `~/.claude-workspace`, `~/.codex`, `~/.config/gh`.
-- TLS: the entrypoint uses the first `*.crt` in `/etc/tailscale/certs` that has
-  a matching `.key`; otherwise plain HTTP.
-- Host networking, so there is no port mapping; `EXPOSE` is informational.
+- Host networking, so there is no port mapping.
 
 ## Operating it
 
 ```bash
-./start_docker.sh            # sudo tailscale up → renew cert → build (cached) → up -d
+./start_docker.sh            # sudo tailscale up → ssh-agent → build (cached) → up -d
 ./start_docker.sh --fresh    # rebuild without cache first
-./stop_docker.sh             # compose down — ends every tmux/Claude session
-./connect_to_docker.sh       # shell as coder
+./stop_docker.sh             # compose down — stops every pane and agent
+./connect_to_docker.sh       # attach to herdr as coder (detach: ctrl+b q)
+./connect_to_docker.sh shell # plain zsh as coder
 docker logs -f claude-workspace-c
 ```
 
@@ -57,20 +74,25 @@ Health checks:
 
 ```bash
 docker ps --filter name=claude-workspace-c
-ss -tlnp | grep 8083
-openssl x509 -in /etc/tailscale/certs/*.crt -noout -dates
+docker exec -u coder claude-workspace-c herdr status          # server running, versions
+docker exec -u coder claude-workspace-c herdr workspace list
+docker exec -u coder claude-workspace-c herdr agent list      # what herdr thinks each agent is doing
+ss -tlnp | grep 2222                                           # container sshd on host loopback
 docker exec claude-workspace-c python3 -c 'import torch; print(torch.__version__, torch.cuda.is_available())'
-docker exec claude-workspace-c ps -eo pid,user,etime,cmd   # code-server, tmux servers, claude
+docker exec claude-workspace-c ps -eo pid,sid,user,etime,cmd  # herdr server, sshd, panes
 ```
+
+The `herdr` CLI (workspace/tab/pane/agent subcommands, JSON output) works from
+any pane and from `docker exec -u coder`. Docs: https://herdr.dev/tui/docs/ ;
+do not guess flags or config keys, check `herdr --help` / `herdr --default-config`.
 
 ## Gotchas (all observed in practice)
 
 1. **Compose env must be identical on every invocation.** `PROJECTS_DIR`,
-   `CODE_SERVER_PASSWORD`, `CLAUDE_CODE_OAUTH_TOKEN` and `HOST_UID` are baked
-   into the container config. A different value makes
-   compose *recreate* the container (all tmux/Claude sessions die), and an
-   unset password silently becomes `changeme`. Use the scripts and a gitignored
-   `.env` next to `docker-compose.yml` (template: `.env.example`;
+   `CLAUDE_CODE_OAUTH_TOKEN`, `HOST_UID`, `HOME` and `WORKSPACE_SSH_PORT` are
+   baked into the container config. A different value makes compose *recreate*
+   the container (every pane and agent stops). Use the scripts and a
+   gitignored `.env` next to `docker-compose.yml` (template: `.env.example`;
    `start_docker.sh` refuses to run while it still says `CHANGE-ME`). Never
    run bare `docker compose up` from a fresh shell.
 2. **After a host reboot the container auto-restarts, but its SSH agent is
@@ -82,35 +104,41 @@ docker exec claude-workspace-c ps -eo pid,user,etime,cmd   # code-server, tmux s
    container never came back after reboots. If `~/.claude-workspace` is ever created
    by Docker (root-owned) because compose ran before `start_docker.sh`, the
    script stops with a `chown` hint.
-3. **The HTTPS cert is a 90-day Let's Encrypt cert.** Only `renew_cert.sh`
-   renews it (called by `start_docker.sh` and by the cron job it can install).
-   code-server reads the cert only at startup; the entrypoint watches the files
-   and restarts just code-server when they change, so tmux survives.
-4. **Tailscale profiles.** `tailscale switch` changes the node's tailnet and
-   DNS name. The cert is tied to one name; on another profile the host is
-   unreachable from devices on the original tailnet and `renew_cert.sh` warns.
-5. **Restarting the container kills sessions.** Prefer restarting only
-   code-server (kill its PID inside the container; the supervisor relaunches
-   it) over `docker restart`.
-6. The port drifted 8080 → 8081 → 8083 across branches. `README.md`,
-   `Dockerfile` (`EXPOSE`), `code-server-config.yaml` and the entrypoint banner
-   must agree; the entrypoint reads the port from the config template.
-7. `entrypoint.sh` runs with `set -e`; keep background work inside functions
-   that call `set +e` (see `supervise_code_server`).
-8. PID 1 starts with cwd `/workspace` (Dockerfile `WORKDIR`), which the
+3. **`herdr server` must lead its own session** (`setsid` in the entrypoint).
+   herdr's thin client checks `getsid(0) == getpid()` on the server and
+   otherwise refuses to attach until the server is restarted ("may not survive
+   SSH connection loss"), which would stop every pane.
+4. **Restarting the container or the herdr server stops every pane.** herdr
+   restores the layout and resumes agent conversations afterwards, but running
+   jobs are gone. There is nothing lighter to restart: avoid both while work
+   is running. `herdr server reload-config` applies config edits without it.
+5. **Never expose herdr's socket** (`herdr-state` volume) to the host or to
+   another container: whoever reaches it can type into every pane.
+6. **Do not let the thin client "install or update" herdr on the remote.** It
+   would put a second binary in `~/.local/bin` (lost on recreate) and restart
+   the server. Bump `HERDR_VERSION` and rebuild instead.
+7. **The container's sshd trusts the host's `~/.ssh/authorized_keys`**, read
+   live through the `:ro` mount, so adding a key needs no restart. sshd's
+   StrictModes requires that file and `~/.ssh` to be owned by the host user
+   and not group/world-writable. If the file is empty (Tailscale SSH needs no
+   keys), the thin client cannot log in; the entrypoint logs a note.
+8. `entrypoint.sh` runs with `set -e`; keep background work inside functions
+   that call `set +e` (see `supervise_herdr`, `supervise_sshd`).
+9. PID 1's child starts with cwd `/workspace` (Dockerfile `WORKDIR`), which the
    entrypoint replaces with a symlink. It must `cd /` first: removing the cwd
-   makes every child inherit a deleted directory and Node dies at startup
-   with `process.cwd failed ... uv_cwd` (this happened). After any entrypoint
-   edit, run the image once and read the log through `HTTPS server listening`.
+   makes every child inherit a deleted directory (Node died at startup with
+   `process.cwd failed ... uv_cwd` when it did not).
+10. **Do not edit the first `apt-get` layer of the Dockerfile** (or anything
+    above the PyTorch layer) casually: it re-downloads PyTorch (multi-GB).
+    That is why three unused X libraries and tmux are still installed there.
 
 ## Branches
 
-- `main`: CUDA 12.4 / torch 2.6.0.
-- `feature/1080ti` and the committed state of `feature/5070`: CUDA 11.8 /
-  torch 2.7.1 (for driver 535).
-- `feature/5070` working tree (uncommitted when this was written): CUDA 12.8.1 /
-  torch 2.11.0+cu128 for an RTX 5070 Ti on driver 580. This is what the running
-  image was built from.
+- `main`: CUDA 12.8.1 / torch 2.11.0+cu128 (RTX 5070 Ti, driver 580), with
+  code-server + tmux as the UI.
+- `feature/herdr`: same base; code-server, tmux sessions and the HTTPS
+  certificate machinery replaced by herdr + sshd.
+- `feature/1080ti`: CUDA 11.8 / torch 2.7.1 (for driver 535).
 
 Match the CUDA base image to the host driver (`nvidia-smi` header) before
 building; the `nvidia/cuda` image's `NVIDIA_REQUIRE_CUDA` enforces it.
@@ -118,8 +146,20 @@ building; the `nvidia/cuda` image's `NVIDIA_REQUIRE_CUDA` enforces it.
 ## Verifying a change
 
 For script/entrypoint edits: `bash -n <file>`, then `docker compose build`
-(fast: the `COPY`s are the last layers), then `./start_docker.sh`. Confirm
-`docker logs claude-workspace-c` shows `TLS cert valid until` and
-`HTTPS server listening`, then load the URL from another device. Dockerfile
-edits above the PyTorch layer trigger a multi-GB rebuild; say so before running
-one.
+(fast: the `COPY`s are the last layers). Test without touching the running
+container by starting the image under another name with scratch mounts and no
+GPU, for example:
+
+```bash
+docker run -d --name herdr-test --init -e PROJECTS_DIR=/tmp/proj \
+  -v /tmp/scratch/proj:/tmp/proj -v /tmp/scratch/claude:/root/.claude \
+  -v /tmp/scratch/codex:/home/coder/.codex -v /tmp/scratch/ssh:/etc/ssh-host:ro <image>
+docker logs herdr-test                      # integrations, "herdr server running", sshd listening
+docker exec -u coder herdr-test herdr status
+docker rm -f herdr-test
+```
+
+Never mount the real `~/.claude` into a test container: the entrypoint writes
+hooks into it. Default bridge networking keeps the test sshd off the host's
+loopback. Dockerfile edits above the PyTorch layer trigger a multi-GB rebuild;
+say so before running one.
