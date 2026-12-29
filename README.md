@@ -80,16 +80,32 @@ The thin client draws herdr's UI on your laptop and talks to the server in the c
 
 The container runs its own small SSH server for this. It listens only on the workstation's loopback address and accepts only the keys in the workstation's `~/.ssh/authorized_keys`, so the laptop hops through the workstation to reach it.
 
-One-time setup, all on the laptop:
+One-time setup, all on the laptop. `<workstation>` below is whatever you type after `ssh` to reach the workstation, for example `you@my-host` (its Tailscale name).
 
-1. **An SSH key that the workstation knows.** Skip this if `ssh <workstation>` already works with a key (not only through Tailscale SSH).
+1. **An SSH key that the workstation accepts.** You need this even if `ssh <workstation>` already works without one: Tailscale SSH lets you in keyless, but the container's SSH server only accepts keys.
 
    ```bash
    ls ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519
    cat ~/.ssh/id_ed25519.pub | ssh <workstation> 'mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
    ```
 
-2. **An SSH alias for the container.** Add to `~/.ssh/config`:
+   The second line appends your public key to the workstation's `~/.ssh/authorized_keys`; nothing else there is changed, and no container restart is needed.
+
+2. **If the key has a passphrase, let the laptop remember it.** Each attach opens two SSH connections (to the workstation, then to the container), and herdr also connects in the background where it cannot show a passphrase prompt.
+
+   ```bash
+   ssh-add --apple-use-keychain ~/.ssh/id_ed25519    # macOS; on Linux: ssh-add ~/.ssh/id_ed25519
+   ```
+
+   On macOS, add this to `~/.ssh/config` so the key is loaded again after a reboot:
+
+   ```text
+   Host *
+       AddKeysToAgent yes
+       UseKeychain yes
+   ```
+
+3. **An SSH alias for the container.** Add to `~/.ssh/config`:
 
    ```text
    Host workspace
@@ -99,15 +115,17 @@ One-time setup, all on the laptop:
        ProxyJump <workstation>
    ```
 
-   Check it with `ssh workspace` (you should land in a zsh prompt as `coder`). If the workstation refuses the jump, replace the `ProxyJump` line with `ProxyCommand ssh <workstation> nc 127.0.0.1 2222`.
+   `127.0.0.1` is correct: the connection first hops to the workstation, and from there the container's SSH server is on the loopback address.
 
-3. **herdr, and a terminal that can show images.**
+   Check it with `ssh workspace`. The first time it asks you to confirm a new host fingerprint; after that you should land in a zsh prompt as `coder`, with no passphrase prompt. If the workstation refuses the jump, replace the `ProxyJump` line with `ProxyCommand ssh <workstation> nc 127.0.0.1 2222`.
+
+4. **herdr, and a terminal that can show images.**
 
    ```bash
    curl -fsSL https://herdr.dev/install.sh | sh
    ```
 
-   For inline images use [kitty](https://sw.kovidgoyal.net/kitty/) or [Ghostty](https://ghostty.org) as the terminal app.
+   This is the same `herdr` program that runs in the container; started with `--remote` it only draws the UI locally. For inline images use [kitty](https://sw.kovidgoyal.net/kitty/) or [Ghostty](https://ghostty.org) as the terminal app.
 
 From then on, the whole workspace is one command:
 
