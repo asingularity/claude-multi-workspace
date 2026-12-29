@@ -17,15 +17,18 @@ services:
       # Mount projects at the SAME absolute path inside container as on host
       # so Claude Code can find existing chat history (it indexes by absolute path)
       - ${PROJECTS_DIR:-/tmp/empty}:${PROJECTS_DIR:-/tmp/empty}
-      # Persist VS Code extensions, settings, and workspace state across rebuilds
-      - code-server-data:/root/.local/share/code-server
-      # Persist code-server config (TLS settings, machine ID) so sessions survive restarts
-      - code-server-config:/root/.config/code-server
+      # herdr state: config.toml, saved layout and logs. The server's socket
+      # also lives here, inside the container only - never bind-mount this from
+      # the host or share it with another container.
+      - herdr-state:/home/coder/.config/herdr
+      # sshd host key, kept across rebuilds so clients don't see it change
+      - ssh-hostkeys:/etc/ssh/hostkeys
       # Bind-mount host ~/.claude so existing chats, auth, and config are shared
       - ~/.claude:/root/.claude
       - ~/.claude.json:/root/.claude.json
       # Git config and SSH keys from host (ssh mounted to staging path;
-      # entrypoint copies to /root/.ssh with correct ownership/permissions)
+      # entrypoint copies to coder's ~/.ssh with correct ownership/permissions).
+      # The container's sshd reads authorized_keys straight from this mount.
       - ~/.gitconfig:/root/.gitconfig:ro
       - ~/.ssh:/etc/ssh-host:ro
       # SSH agent for passphrase-protected keys. The *directory* is mounted, not
@@ -37,18 +40,21 @@ services:
       # own ~/.codex and ~/.config/gh: log in once, from either side.
       - ~/.codex:/home/coder/.codex
       - ~/.config/gh:/home/coder/.config/gh
-      # Tailscale TLS certs for HTTPS (generated on host with `tailscale cert`)
-      - /etc/tailscale/certs:/etc/tailscale/certs:ro
     environment:
-      # Set your password here (or use a .env file)
-      - PASSWORD=${CODE_SERVER_PASSWORD:-changeme}
       - PROJECTS_DIR=${PROJECTS_DIR:-/tmp/empty}
       - SSH_AUTH_SOCK=/run/ssh-agent/ssh-agent.sock
       - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-    # Host networking lets `claude login` OAuth callback reach the container
-    # (code-server is reachable at https://localhost:8083 directly)
+      # Port of the container's sshd on the host's loopback (herdr thin client)
+      - SSH_PORT=${WORKSPACE_SSH_PORT:-2222}
+      # Host home path: the entrypoint mirrors ~/.claude and ~/.codex there so
+      # herdr's resume hooks (stored in those shared folders) work on both sides
+      - HOST_HOME=${HOME}
+    # Host networking lets `claude login` OAuth callback reach the container,
+    # and puts the container's sshd on the host's loopback interface.
     network_mode: host
+    # tini as PID 1: reaps processes orphaned by closed panes and SSH sessions
+    init: true
     restart: unless-stopped
     # Give Claude Code full permissions - no stuck prompts
     privileged: false
@@ -56,5 +62,5 @@ services:
       - seccomp:unconfined
 
 volumes:
-  code-server-data:
-  code-server-config:
+  herdr-state:
+  ssh-hostkeys:
